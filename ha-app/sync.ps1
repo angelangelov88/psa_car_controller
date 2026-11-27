@@ -1,6 +1,11 @@
-# Copy the HA app (this folder plus the source) to Home Assistant's local apps folder over the Samba share.
-# Then in HA: Settings > Apps > App store > menu > Check for updates, and install (or Rebuild) "psacc (fork)".
-param([string]$Target = '\\192.168.8.242\addons\psacc_fork')
+# Copy the HA app (this folder plus the source) to Home Assistant over the Samba share:
+# - the app folder, which HA builds the image from
+# - the source again into the app's config folder, where run.sh runs it from
+# Then it says what to do in HA: Restart the app if only the code changed, Rebuild if the image would change.
+param(
+    [string]$Target = '\\192.168.8.242\addons\psacc_fork',
+    [string]$Live = '\\192.168.8.242\addon_configs\local_psacc_fork\src'
+)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -23,7 +28,25 @@ foreach ($file in $files) {
 & (Join-Path $repo '.venv\Scripts\python.exe') -m pip freeze --exclude-editable |
     Set-Content (Join-Path $stage 'constraints.txt') -Encoding ascii
 
+# The files the image is built from, apart from the code. If one differs from the last copy, HA must rebuild.
+$imageFiles = 'Dockerfile', 'run.sh', 'config.yaml', 'constraints.txt', 'src\pyproject.toml'
+$changed = @($imageFiles | Where-Object {
+    $old = Join-Path $Target $_
+    -not (Test-Path $old) -or
+        (Get-FileHash $old).Hash -ne (Get-FileHash (Join-Path $stage $_)).Hash
+})
+
 robocopy $stage $Target /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { throw "robocopy failed with code $LASTEXITCODE" }
-"Copied the app and $($files.Count) source files to $Target"
+if ($LASTEXITCODE -ge 8) { throw "robocopy to $Target failed with code $LASTEXITCODE" }
+# Mirror only the package folder: the rest of the config folder holds the app's tokens and data.
+robocopy (Join-Path $stage 'src\psa_car_controller') (Join-Path $Live 'psa_car_controller') /MIR /NFL /NDL /NJH /NJS /NP |
+    Out-Null
+if ($LASTEXITCODE -ge 8) { throw "robocopy to $Live failed with code $LASTEXITCODE" }
+
+"Copied the app and $($files.Count) source files to $Target and $Live"
+if ($changed.Count -gt 0) {
+    "Rebuild the app in HA: $($changed -join ', ') changed."
+} else {
+    "Restart the app in HA (no rebuild needed)."
+}
 exit 0  # robocopy's 1-7 mean success

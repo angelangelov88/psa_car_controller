@@ -21,6 +21,7 @@ Optional direct port (no login, off by default) ─────┘
   - `cars.json`
   - `info.db`
   - `activity.log`: the log
+  - `src/`: the code that runs, copied by `sync.ps1`. Without it, the copy built into the image runs.
 
   These files are private. Never commit them or share them.
 - Other HA parts call the app at `http://local-psacc-fork:5000`, for example `/preconditioning/<VIN>/1`
@@ -51,11 +52,13 @@ Optional direct port (no login, off by default) ─────┘
 
 ## Updating
 
-1. Run `sync.ps1` again.
-2. In HA, open the app:
-   - **Rebuild** if `version` in `config.yaml` is unchanged.
-   - Otherwise **⋮ → Check for updates** in the app store, then **Update**. Changes to `config.yaml` itself,
-     such as ports or boot, only apply this way.
+1. Run `sync.ps1` again. It also copies the code to `addon_configs/local_psacc_fork/src`, which `run.sh` runs
+   from, and ends by saying what to do in HA:
+   - **Restart the app** when only the code changed. That takes seconds.
+   - **Rebuild** when the image would change: `Dockerfile`, `run.sh`, `config.yaml`, the package versions
+     (`constraints.txt`) or `pyproject.toml`. That takes about 35 minutes.
+2. If `version` in `config.yaml` changed, use **⋮ → Check for updates** in the app store, then **Update**,
+   instead of Rebuild. Changes to `config.yaml` itself, such as ports or boot, only apply this way.
 3. Avoid restarting the app within seconds of it starting. On start, psacc swaps its sign-in token for a
    new one and saves it straight away; if it's stopped in that brief gap, it's signed out and you have to
    sign in again.
