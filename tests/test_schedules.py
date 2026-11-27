@@ -211,8 +211,11 @@ class TestKeptSchedules(unittest.TestCase):
         sent = client.publish.call_args[0][0]
         self.assertEqual(sent.req_parameters["programs"], CAR_PROGRAMS)
 
-    def test_saved_schedules_survive_a_restart(self):
-        remote_client(self.file).set_preconditioning_program("VIN", CAR_PROGRAMS)
+    def test_a_save_is_kept_only_once_the_car_reports_it(self):
+        client = remote_client(self.file)
+        client.set_preconditioning_program("VIN", CAR_PROGRAMS)
+        self.assertFalse(remote_client(self.file).has_preconditioning_program("VIN"))
+        client._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))
         self.assertEqual(remote_client(self.file).get_preconditioning_program("VIN"), CAR_PROGRAMS)
 
     def test_schedules_that_never_reached_the_car_are_not_kept(self):
@@ -230,6 +233,35 @@ class TestKeptSchedules(unittest.TestCase):
         with open(self.file, "w", encoding="utf-8") as file:
             file.write('{"VIN": {"program1": "broken"}}')
         self.assertFalse(remote_client(self.file).has_preconditioning_program("VIN"))
+
+    def test_what_the_car_reported_survives_a_restart(self):
+        remote_client(self.file)._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))
+        self.assertEqual(remote_client(self.file).reported_preconditioning_program("VIN"), CAR_PROGRAMS)
+
+    def test_a_save_the_car_never_reported_is_not_what_the_car_has(self):
+        # GIVEN the car reported its schedules, then a save went out while it was asleep, as on 2026-11-27
+        remote_client(self.file)._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))
+        saved = dict(CAR_PROGRAMS, program4={"day": [0, 0, 0, 0, 1, 0, 0], "hour": 17, "minute": 0, "on": 1})
+        remote_client(self.file).set_preconditioning_program("VIN", saved)
+        # THEN after a restart both still have the car's, not the save it never took
+        client = remote_client(self.file)
+        self.assertEqual(client.get_preconditioning_program("VIN"), CAR_PROGRAMS)
+        self.assertEqual(client.reported_preconditioning_program("VIN"), CAR_PROGRAMS)
+
+    def test_the_car_report_replaces_an_unconfirmed_save_kept_by_an_earlier_version(self):
+        remote_client(self.file)._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))
+        saved = dict(CAR_PROGRAMS, program4={"day": [0, 0, 0, 0, 1, 0, 0], "hour": 17, "minute": 0, "on": 1})
+        with open(self.file, "w", encoding="utf-8") as file:
+            json.dump({"VIN": saved}, file)
+        self.assertEqual(remote_client(self.file).get_preconditioning_program("VIN"), CAR_PROGRAMS)
+
+    def test_a_kept_report_does_not_confirm_a_later_save(self):
+        remote_client(self.file)._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))
+        client = remote_client(self.file)
+        client.car_heard["VIN"] = time.time()
+        sent_at = time.time()
+        client.set_preconditioning_program("VIN", CAR_PROGRAMS)
+        self.assertEqual(client.schedule_delivery("VIN", CAR_PROGRAMS, sent_at), SCHEDULE_WAITING)
 
     def test_no_file_without_a_file_name(self):
         remote_client()._on_mqtt_message(None, None, event_with_programs("VIN", CAR_PROGRAMS))

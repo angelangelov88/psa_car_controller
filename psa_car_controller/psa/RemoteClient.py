@@ -131,7 +131,11 @@ class RemoteClient:
         self.remoteCredentials: RemoteCredentials = remoteCredentials
         self.manager = manager
         self.programs_file: Optional[str] = None
+        self.car_programs_file: Optional[str] = None
         self.precond_programs = {}
+        # The last save sent but not yet reported back, so a preconditioning command sent meanwhile carries it rather
+        # than undoing it. Memory only, and never shown as what the car has.
+        self.sent_programs = {}
         # (time, programs) the car itself last reported, and (time, return_code) of its last answer to a
         # /ThermalPrecond request, both by vin. They tell when a sent schedule has really reached the car.
         self.car_programs = {}
@@ -259,7 +263,7 @@ class RemoteClient:
             elif msg.topic.startswith(MQTT_EVENT_TOPIC):
                 programs = data["precond_state"].get("programs", None)
                 if programs:
-                    self.car_programs[data["vin"]] = (time.time(), programs)
+                    self._remember_car_programs(data["vin"], programs)
                     self._remember_precond_programs(data["vin"], programs)
                 if "asap" in data["precond_state"]:
                     self.car_precond_on[data["vin"]] = (time.time(), data["precond_state"]["asap"] == 1)
@@ -677,10 +681,7 @@ class RemoteClient:
             value = "activate"
         else:
             value = "deactivate"
-        if vin in self.precond_programs:
-            programs = self.precond_programs[vin]
-        else:
-            programs = DEFAULT_PRECONDITIONING_PROGRAM
+        programs = self.sent_programs.get(vin) or self.precond_programs.get(vin, DEFAULT_PRECONDITIONING_PROGRAM)
         msg = self.mqtt_request(vin, {"asap": value, "programs": programs}, "/ThermalPrecond")
         logger.info("Preconditioning: %s", msg)
         # recorded before it goes, so the acknowledgement check knows it's the latest
@@ -761,52 +762,71 @@ class RemoteClient:
         return vin in self.precond_programs
 
     def reported_preconditioning_program(self, vin):
-        """The programs the car last reported since the app started, or None before it has."""
+        """The programs the car last reported (kept from a previous run too), or None before it has."""
         return self.car_programs.get(vin, (0, None))[1]
 
     def keep_programs_in(self, programs_file):
-        """Keep the schedules in this file from now on, starting with the ones saved there by a previous run."""
+        """Keep the schedules in this file from now on, starting with the ones saved there by a previous run, and
+        the ones the car itself last reported in car_<same name> beside it."""
         self.programs_file = programs_file
-        self.precond_programs = self._load_precond_programs()
+        self.car_programs_file = os.path.join(os.path.dirname(programs_file), "car_" + os.path.basename(programs_file))
+        self.precond_programs = self._load_programs(self.programs_file)
+        # time 0: a kept report says what the car has, but never confirms a save made after it
+        kept_reports = self._load_programs(self.car_programs_file)
+        self.car_programs = {vin: (0, programs) for vin, programs in kept_reports.items()}
+        # Earlier versions also saved a save the car never confirmed; the car's own report wins over that.
+        self.precond_programs.update(kept_reports)
 
-    def _load_precond_programs(self):
-        if not os.path.isfile(self.programs_file):
+    @staticmethod
+    def _load_programs(path):
+        if not os.path.isfile(path):
             return {}
         try:
-            with open(self.programs_file, encoding="utf-8") as file:
+            with open(path, encoding="utf-8") as file:
                 saved = json.load(file)
             return {vin: validate_preconditioning_programs(programs) for vin, programs in saved.items()}
         except (OSError, ValueError, TypeError, AttributeError):
-            logger.warning("Ignoring unreadable %s", self.programs_file)
+            logger.warning("Ignoring unreadable %s", path)
             return {}
+
+    @staticmethod
+    def _save_programs(path, programs_by_vin):
+        if not path:
+            return
+        temp_file = path + ".tmp"
+        try:
+            with open(temp_file, "w", encoding="utf-8") as file:
+                json.dump(programs_by_vin, file)
+            os.replace(temp_file, path)
+        except OSError:
+            logger.exception("Couldn't save %s", path)
 
     def _remember_precond_programs(self, vin, programs):
         # The car repeats its schedules in every event while it's awake; only a change needs saving.
         if self.precond_programs.get(vin) == programs:
             return
         self.precond_programs[vin] = programs
-        if not self.programs_file:
-            return
-        temp_file = self.programs_file + ".tmp"
-        try:
-            with open(temp_file, "w", encoding="utf-8") as file:
-                json.dump(self.precond_programs, file)
-            os.replace(temp_file, self.programs_file)
-        except OSError:
-            logger.exception("Couldn't save %s", self.programs_file)
+        self._save_programs(self.programs_file, self.precond_programs)
+
+    def _remember_car_programs(self, vin, programs):
+        self.sent_programs.pop(vin, None)
+        changed = self.reported_preconditioning_program(vin) != programs
+        self.car_programs[vin] = (time.time(), programs)
+        if changed:
+            self._save_programs(self.car_programs_file,
+                                {car: reported for car, (_, reported) in self.car_programs.items()})
 
     def set_preconditioning_program(self, vin, programs):
         # Push the schedule to the car. "asap": "deactivate" updates the stored
-        # programs without starting an immediate preconditioning session. Record
-        # the programs locally only once the publish succeeds, so a command that
-        # never reaches the car (e.g. the remote token can't refresh) doesn't
-        # leave get_preconditioning_program reporting a schedule the car never
-        # received.
+        # programs without starting an immediate preconditioning session. The
+        # programs aren't remembered here: the car repeats them in its next event
+        # once it has them (see _on_mqtt_message), so get_preconditioning_program
+        # never reports a schedule the car didn't take.
         msg = self.mqtt_request(vin, {"asap": "deactivate", "programs": programs}, "/ThermalPrecond")
         logger.info("set_preconditioning_program: %s", msg)
         published = self._publish_when_awake(vin, msg)
         if published:
-            self._remember_precond_programs(vin, programs)
+            self.sent_programs[vin] = programs
         return published
 
     def load_otp(self, force_new=False):

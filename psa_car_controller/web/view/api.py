@@ -97,6 +97,8 @@ def preconditioning_result(vin):
 
 # Read (GET) or set (POST) the four preconditioning schedules. The POST body is
 # a JSON object with program1..program4, each {day:[7], hour, minute, on}.
+# GET ?source=car gives only what the car itself last reported ({} before it has), not a save it may never have
+# received; Home Assistant's "next preconditioning" reads that.
 @app.route('/preconditioning_program/<string:vin>', methods=['GET', 'POST'])
 def preconditioning_program(vin):
     if request.method == 'POST':
@@ -110,6 +112,8 @@ def preconditioning_program(vin):
             # be refreshed). Report it so the caller doesn't treat it as applied.
             return json_response(json.dumps({"error": "command not sent to vehicle"}), status=502)
         return jsonify(programs)
+    if request.args.get('source') == 'car':
+        return jsonify(APP.myp.remote_client.reported_preconditioning_program(vin) or {})
     return jsonify(APP.myp.remote_client.get_preconditioning_program(vin))
 
 

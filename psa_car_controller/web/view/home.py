@@ -220,23 +220,28 @@ def _schedule_row(index, program):
     ])
 
 
+def _car_schedules(vin):
+    """What the form shows: the car's schedules as it last reported them, else the copy kept from its last report
+    (which never holds a save the car didn't take), else the defaults. Also what the car reported (None before it
+    has) and whether the schedules are known at all."""
+    try:
+        reported = APP.myp.remote_client.reported_preconditioning_program(vin) if vin else None
+        known = bool(vin) and APP.myp.remote_client.has_preconditioning_program(vin)
+        programs = reported or (APP.myp.remote_client.get_preconditioning_program(vin) if vin
+                                else DEFAULT_PRECONDITIONING_PROGRAM)
+    except (AttributeError, TypeError):
+        reported, known, programs = None, False, DEFAULT_PRECONDITIONING_PROGRAM
+    shown = {key: programs.get(key, DEFAULT_PRECONDITIONING_PROGRAM[key]) for key in PRECOND_PROGRAM_KEYS}
+    return shown, reported, known or reported is not None
+
+
+def _schedule_rows(shown):
+    return [_schedule_row(i, shown[key]) for i, key in enumerate(PRECOND_PROGRAM_KEYS)]
+
+
 def get_home_layout():
     car = _get_car()
-    programs_known = False
-    reported = None
-    try:
-        vin = car.vin if car else None
-        programs = APP.myp.remote_client.get_preconditioning_program(vin) if vin \
-            else DEFAULT_PRECONDITIONING_PROGRAM
-        programs_known = bool(vin) and APP.myp.remote_client.has_preconditioning_program(vin)
-        reported = APP.myp.remote_client.reported_preconditioning_program(vin) if vin else None
-    except (AttributeError, TypeError):
-        programs = DEFAULT_PRECONDITIONING_PROGRAM
-    # What the car itself says beats what was last sent: a save it never confirmed would otherwise look applied.
-    programs = reported or programs
-    shown = {key: programs.get(key, DEFAULT_PRECONDITIONING_PROGRAM[key]) for key in PRECOND_PROGRAM_KEYS}
-
-    schedule_rows = [_schedule_row(i, shown[key]) for i, key in enumerate(PRECOND_PROGRAM_KEYS)]
+    shown, reported, programs_known = _car_schedules(car.vin if car else None)
 
     precond_on = _precond_on_state(car)
     battery = _battery_level(car)
@@ -276,7 +281,7 @@ def get_home_layout():
         html.Div(
             "The car hasn't sent its schedules yet, so these may not match it. Saving replaces all four.",
             className="mk-err mb-2", role="note") if not programs_known else None,
-        html.Div(schedule_rows),
+        html.Div(_schedule_rows(shown), id="mokka-sched-rows"),
 
         html.Div(className="mk-save-row", children=[
             html.Div(id="mokka-sched-status", className="mk-status", role="status"),
@@ -328,12 +333,19 @@ def toggle_precond(value):
     return html.Span("Sent — preconditioning will turn off within a couple of minutes.", className="mk-ok")
 
 
-def _sched_done(message, confirmed=None):
+def _sched_done(message, confirmed=None, reset=True):
     """Outputs for a finished save: the message, the button label back and polling off. Once the car has confirmed,
-    its programs are what it last reported, so the button stays off until the form changes again."""
+    its programs are what it last reported, so the button stays off until the form changes again. Otherwise the
+    form goes back to what the car has, so it never shows schedules the car didn't take, unless reset is False
+    (the form itself had a problem, which is left on screen to fix)."""
+    if confirmed is None and not reset:
+        return html.Span(message, className="mk-err"), SAVE_LABEL, False, None, True, no_update, no_update
     if confirmed is None:
-        return html.Span(message, className="mk-err"), SAVE_LABEL, False, None, True, no_update
-    return html.Span(message, className="mk-ok"), SAVE_LABEL, True, None, True, confirmed
+        car = _get_car()
+        shown, reported, _ = _car_schedules(car.vin if car else None)
+        return (html.Span(message, className="mk-err"), SAVE_LABEL, same_preconditioning_programs(shown, reported),
+                None, True, reported, _schedule_rows(shown))
+    return html.Span(message, className="mk-ok"), SAVE_LABEL, True, None, True, confirmed, no_update
 
 
 def _sched_progress(state, pending):
@@ -345,7 +357,7 @@ def _sched_progress(state, pending):
         label = "Waking the car…"
     else:
         message, label = "Sent. Waiting for the car to confirm — usually under a minute.", "Waiting for the car…"
-    return html.Span(message), _busy_label(label), True, dict(pending, step=state), False, no_update
+    return html.Span(message), _busy_label(label), True, dict(pending, step=state), False, no_update, no_update
 
 
 def _check_delivery(pending):
@@ -375,6 +387,7 @@ def _check_delivery(pending):
     Output("mokka-sched-pending", "data"),
     Output("mokka-sched-poll", "disabled"),
     Output("mokka-sched-car", "data"),
+    Output("mokka-sched-rows", "children"),
     Input("mokka-sched-save", "n_clicks"),
     Input("mokka-sched-poll", "n_intervals"),
     State("mokka-sched-pending", "data"),
@@ -397,7 +410,7 @@ def save_schedules(n_clicks, n_intervals, pending, ons, hours, minutes, days):  
 
     programs, problem = programs_from_form(ons, hours, minutes, days)
     if problem:
-        return _sched_done(problem)
+        return _sched_done(problem, reset=False)
 
     sent_at = time.time()
     try:
