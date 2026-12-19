@@ -119,7 +119,8 @@ class PSAClient:
                         return res
                 except (ApiException, HTTPError) as ex:
                     logger.error("get_vehicle_info: ApiException: %s", ex, exc_info_debug=True)
-            car.status = res
+            # keep the last good status: callers asking for the cached copy (HA) still get it while the
+            # car's servers are down
         return res
 
     def stop(self):
