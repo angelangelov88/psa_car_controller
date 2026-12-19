@@ -1,3 +1,4 @@
+from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
 import dash_bootstrap_components as dbc
@@ -55,12 +56,20 @@ def display_page(pathname, search):
     query_params = parse_qs(urlparse(search).query)
     no_header = query_params.get("header", None) == ["false"]
     setup_step = SETUP_FLOW.current_step()
+    signed_out_since = APP.signed_out_since()
     if pathname == "/config_connect":
         page = get_oauth_config_layout(query_params["url"][0])
     elif pathname == "/log":
         page = log_layout()  # also before sign-in, to see why it failed
         if setup_step != DONE or not APP.is_good:
             page = html.Div([page, setup_links(("Back to setup", "/config"))])
+    elif signed_out_since:
+        # The car account refused the refresh token (invalid_grant): nothing works until a new sign-in, so every page
+        # but the log opens there, saying why.
+        when = datetime.fromtimestamp(signed_out_since).strftime("%a %d %b %H:%M")
+        page = html.Div([dbc.Alert(f"Your Vauxhall account signed psacc out on {when}. Sign in again to reconnect "
+                                   "to the car.", color="warning", className="mt-2"),
+                         config_layout(SIGN_IN)])
     elif setup_step == SIGN_IN or pathname == "/config_login":
         page = config_layout(SIGN_IN)
     elif setup_step == GET_CODE or pathname == "/config_otp":

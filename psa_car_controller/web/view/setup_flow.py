@@ -51,8 +51,8 @@ class RealSetupFlow:
     @staticmethod
     def current_step():
         app = PSACarController()
-        if not app.is_good or getattr(app, "myp", None) is None:
-            return SIGN_IN
+        if not app.is_good or getattr(app, "myp", None) is None or app.signed_out_since():
+            return SIGN_IN  # signed out: the car account refused the refresh token, so step 1 again
         # new_otp_session writes otp.bin once the code and PIN are accepted.
         return DONE if os.path.isfile(OTP_CONFIG_NAME) else GET_CODE
 

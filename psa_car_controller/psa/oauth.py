@@ -44,6 +44,9 @@ class OpenIdCredentialManager(CredentialManager):
         self.redirect_uri = None
         self._refresh_lock = threading.Lock()
         self._refresh_count = 0
+        # When the token endpoint first refused the refresh token (invalid_grant), as a time.time() value; None while
+        # signed in. The refresh token is then dead and only a new sign-in brings the account back.
+        self.signed_out_since: Optional[float] = None
 
     def _grant_password_request_realm(self, login: str, password: str, realm: str) -> dict:
         return {"grant_type": 'password', "username": login, "scope": ' '.join(self.service_information.scopes),
@@ -60,6 +63,7 @@ class OpenIdCredentialManager(CredentialManager):
         self._token_request({"grant_type": 'authorization_code', "code": code,
                              "redirect_uri": self.redirect_uri, "code_verifier": self.code_verifier},
                             False)
+        self.signed_out_since = None
 
     @staticmethod
     def _is_token_expired(response: Response) -> bool:
@@ -101,11 +105,15 @@ class OpenIdCredentialManager(CredentialManager):
             try:
                 self._refresh_token()
                 logger.info("access token refreshed")
+                self.signed_out_since = None
                 for refresh_callback in self.refresh_callbacks:
                     refresh_callback()
                 return True
             except OAuthError as e:
                 logger.error("Can't refresh token: %s", e)
+                if e.error == "invalid_grant" and self.signed_out_since is None:
+                    logger.error("The car account signed psacc out: sign in again on the config page")
+                    self.signed_out_since = time.time()
                 break
             except RequestException as e:
                 if attempt < max_attempts:
