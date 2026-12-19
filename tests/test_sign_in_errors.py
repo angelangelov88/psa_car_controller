@@ -16,6 +16,19 @@ def start_setup(response_json):
         return InitialSetup(VAUXHALL, "someone@example.com", "password", "GB")
 
 
+def start_setup_service_down(saved_config):
+    """The account service answers with an error page (19 Dec 2026: Akamai's "Internal Server Error - Read")."""
+    res = MagicMock(text="<HTML>Internal Server Error - Read</HTML>")
+    res.json.side_effect = ValueError("not json")
+    apk_parser = MagicMock(site_code="site", host_brandid_prod="https://brandid.example")
+    module = "psa_car_controller.psa.setup.app_decoder"
+    with patch(module + ".get_content_from_apk", return_value=apk_parser), \
+            patch(module + ".requests.post", return_value=res), \
+            patch(module + ".path.isfile", return_value=saved_config is not None), \
+            patch(module + ".PSAClient.load_config", return_value=saved_config):
+        return InitialSetup(VAUXHALL, "someone@example.com", "password", "GB")
+
+
 class TestSignInErrors(unittest.TestCase):
 
     def test_account_service_rejects_sign_in(self):
@@ -25,6 +38,23 @@ class TestSignInErrors(unittest.TestCase):
         with self.assertRaises(SignInRejected) as ctx:
             start_setup({"returnCode": "NEED_CREATION"})
         self.assertEqual("NEED_CREATION", ctx.exception.return_code)
+
+    def test_service_down_reuses_saved_customer_id(self):
+        # GIVEN the account service fails and config.json is set up for Vauxhall
+        saved = MagicMock(realm="clientsB2CVauxhall", customer_id="VX-123")
+        # WHEN the setup starts
+        setup = start_setup_service_down(saved)
+        # THEN it signs in with the saved client and customer id, without the account service
+        self.assertIs(saved, setup.psacc)
+        self.assertEqual("VX-123", setup.customer_id)
+
+    def test_service_down_without_saved_config_fails(self):
+        with self.assertRaises(ConnectionError):
+            start_setup_service_down(None)
+
+    def test_service_down_with_other_brand_config_fails(self):
+        with self.assertRaises(ConnectionError):
+            start_setup_service_down(MagicMock(realm="clientsB2CPeugeot", customer_id="AP-1"))
 
     def test_no_account_message_names_brand_and_country(self):
         message = sign_in_rejected_message("NEED_CREATION", VAUXHALL, "GB")
