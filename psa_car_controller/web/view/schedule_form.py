@@ -1,10 +1,31 @@
 """Turns the Home page's weekly schedule form into the car's four programs, kept free of Dash for unit tests."""
+import time
+from datetime import datetime
+
 from psa_car_controller.common.utils import PRECOND_PROGRAM_KEYS, PRECOND_UNSET_HOUR, \
     validate_preconditioning_programs
 
 UNSET_HOUR = PRECOND_UNSET_HOUR
 MINUTE_STEP = 10
 HOUR_OPTIONS = [{"label": "Not set", "value": ""}] + [{"label": f"{h:02d}", "value": str(h)} for h in range(24)]
+# The last schedule save that didn't reach the car: {"at": time.time(), "message": ...}, empty once a save gets through.
+# The Home page shows it, also after a reload, until the next save succeeds or fails, as the save's own message goes
+# when the form changes. Kept in memory, so a restart clears it.
+LAST_SAVE_ERROR = {}
+
+
+def record_save_result(error=None, now=None):
+    """Remembers how a save that was sent (or tried) ended: its error, or None when the car took the schedules."""
+    LAST_SAVE_ERROR.clear()
+    if error:
+        LAST_SAVE_ERROR.update(at=time.time() if now is None else now, message=error)
+
+
+def last_save_error():
+    """(when, message) for the last save if it failed, like ("Sun 20 Dec 11:46", "..."), or None."""
+    if not LAST_SAVE_ERROR:
+        return None
+    return datetime.fromtimestamp(LAST_SAVE_ERROR["at"]).strftime("%a %d %b %H:%M"), LAST_SAVE_ERROR["message"]
 
 
 def minute_options(minute):

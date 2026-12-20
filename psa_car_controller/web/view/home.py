@@ -22,7 +22,8 @@ from psa_car_controller.psa.RemoteClient import SCHEDULE_CAR_ON, SCHEDULE_CONFIR
     SCHEDULE_NOT_WOKEN, SCHEDULE_WAKING
 from psa_car_controller.psacc.application.car_controller import PSACarController
 from psa_car_controller.web.app import dash_app
-from psa_car_controller.web.view.schedule_form import HOUR_OPTIONS, UNSET_HOUR, minute_options, programs_from_form
+from psa_car_controller.web.view.schedule_form import HOUR_OPTIONS, UNSET_HOUR, last_save_error, minute_options, \
+    programs_from_form, record_save_result
 from psa_car_controller.web.view.status_text import (MIN_PRECOND_BATTERY, battery_too_low_to_precondition,
                                                      car_state_text, charge_power_kw, charging_text, format_mileage,
                                                      format_power, format_rate, format_updated, map_embed_url,
@@ -291,6 +292,7 @@ def get_home_layout():
             dcc.Store(id="mokka-sched-car", data=reported),
             dcc.Interval(id="mokka-sched-poll", interval=SCHEDULE_POLL_MS, disabled=True),
         ]),
+        html.Div(_last_sched_error_note(), id="mokka-sched-last-error"),
     ])
 
 
@@ -333,19 +335,31 @@ def toggle_precond(value):
     return html.Span("Sent — preconditioning will turn off within a couple of minutes.", className="mk-ok")
 
 
+def _last_sched_error_note():
+    """The last failed save, kept under the schedules until the next save succeeds or fails, see last_save_error."""
+    error = last_save_error()
+    if error is None:
+        return None
+    return html.Div([html.Strong(f"Last save, {error[0]}: "), error[1]], className="mk-err mt-2", role="note")
+
+
 def _sched_done(message, confirmed=None, reset=True):
     """Outputs for a finished save: the message, the button label back and polling off. Once the car has confirmed,
     its programs are what it last reported, so the button stays off until the form changes again. Otherwise the
     form goes back to what the car has, so it never shows schedules the car didn't take, unless reset is False
     (the form itself had a problem, which is left on screen to fix)."""
     if confirmed is None and not reset:
-        return html.Span(message, className="mk-err"), SAVE_LABEL, False, None, True, no_update, no_update
+        # the form had a problem and nothing was sent, so the last save's result stands
+        return html.Span(message, className="mk-err"), SAVE_LABEL, False, None, True, no_update, no_update, no_update
+    record_save_result(None if confirmed is not None else message)
     if confirmed is None:
         car = _get_car()
         shown, reported, _ = _car_schedules(car.vin if car else None)
-        return (html.Span(message, className="mk-err"), SAVE_LABEL, same_preconditioning_programs(shown, reported),
-                None, True, reported, _schedule_rows(shown))
-    return html.Span(message, className="mk-ok"), SAVE_LABEL, True, None, True, confirmed, no_update
+        # the error shows once, in the note that stays under the schedules
+        return (None, SAVE_LABEL, same_preconditioning_programs(shown, reported),
+                None, True, reported, _schedule_rows(shown), _last_sched_error_note())
+    return (html.Span(message, className="mk-ok"), SAVE_LABEL, True, None, True, confirmed, no_update,
+            _last_sched_error_note())
 
 
 def _sched_progress(state, pending):
@@ -357,7 +371,8 @@ def _sched_progress(state, pending):
         label = "Waking the car…"
     else:
         message, label = "Sent. Waiting for the car to confirm — usually under a minute.", "Waiting for the car…"
-    return html.Span(message), _busy_label(label), True, dict(pending, step=state), False, no_update, no_update
+    return (html.Span(message), _busy_label(label), True, dict(pending, step=state), False, no_update, no_update,
+            no_update)
 
 
 def _check_delivery(pending):
@@ -388,6 +403,7 @@ def _check_delivery(pending):
     Output("mokka-sched-poll", "disabled"),
     Output("mokka-sched-car", "data"),
     Output("mokka-sched-rows", "children"),
+    Output("mokka-sched-last-error", "children"),
     Input("mokka-sched-save", "n_clicks"),
     Input("mokka-sched-poll", "n_intervals"),
     State("mokka-sched-pending", "data"),
