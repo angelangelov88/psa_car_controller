@@ -433,6 +433,37 @@ class TestWakeBeforeSending(unittest.TestCase):
                                                        correlation_id="mine"))
         self.assertEqual(self.client.wakeup.call_count, 2)
 
+    def duplicate_while_waking(self):
+        """As at 13:55 on 2026-12-22: psacc's own wakeup on start is on its way when a save sends another, and the
+        server answers that one with a duplicate under its own correlation_id."""
+        self.client.last_wakeup["VIN"] = MagicMock(data={"correlation_id": "on start"})
+        self.client.set_preconditioning_program("VIN", CAR_PROGRAMS)
+        self.client.previous_wakeup["VIN"] = self.client.last_wakeup["VIN"]
+        self.client.last_wakeup["VIN"] = MagicMock(data={"correlation_id": "for the save"})
+        self.client._on_mqtt_message(None, None, reply("VIN", "502", request="VehCharge/state",
+                                                       correlation_id="for the save",
+                                                       reason="[duplicate.message.key]"))
+
+    def test_a_duplicate_wakeup_keeps_them_waiting(self):
+        self.duplicate_while_waking()
+        self.assertEqual(self.client.wakeup.call_count, 1)
+        self.assertFalse(self.client.wakeup_failed_since("VIN", self.sent_at))
+        self.assertEqual(self.client.schedule_delivery("VIN", CAR_PROGRAMS, self.sent_at), SCHEDULE_WAKING)
+
+    def test_after_a_duplicate_the_earlier_wakeups_answer_sends_them(self):
+        self.duplicate_while_waking()
+        self.client._on_mqtt_message(None, None, reply("VIN", "0", request="VehCharge/state",
+                                                       correlation_id="on start"))
+        self.assertEqual(sent_schedules(self.client), [CAR_PROGRAMS])
+
+    def test_after_a_duplicate_the_earlier_wakeups_time_out_counts(self):
+        # 13:57:32 on 2026-12-22: the wakeup on start timed out, so the car is woken once more
+        self.duplicate_while_waking()
+        self.client._on_mqtt_message(None, None, reply("VIN", "300", request="VehCharge/state",
+                                                       correlation_id="on start"))
+        self.assertEqual(self.client.wakeup.call_count, 2)
+        self.assertEqual(self.client.schedule_delivery("VIN", CAR_PROGRAMS, self.sent_at), SCHEDULE_WAKING)
+
     def test_any_wakeups_answer_wakes_them(self):
         self.client.set_preconditioning_program("VIN", CAR_PROGRAMS)
         self.client.last_wakeup["VIN"] = MagicMock(data={"correlation_id": "mine"})

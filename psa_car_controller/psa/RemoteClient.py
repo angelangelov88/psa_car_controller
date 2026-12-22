@@ -77,6 +77,13 @@ CAR_ON_TRUST_S = 15 * 60
 # {"error": 4}, as it did on all 7 tries on 2026-10-16. It is awake, so what waits for the wakeup goes anyway.
 CAR_ON_RETURN_CODE = "500"
 CAR_ON_ERROR = 4
+# The server answers a wakeup sent while an earlier one is still on its way with 502 "[duplicate.message.key]" straight
+# away, under the new wakeup's own correlation_id. It isn't the car's answer: on 2026-12-22 psacc woke the car on start
+# at 13:55:23, a schedule saved at 13:55:54 sent another wakeup, and its two 502s within a second were taken as the car
+# not answering, so the schedule was given up on before the first wakeup's own answer came at 13:57:32. So a duplicate
+# keeps the requests waiting for the earlier wakeup's answer.
+DUPLICATE_RETURN_CODE = "502"
+DUPLICATE_REASON = "[duplicate.message.key]"
 MQTT_EVENT_TOPIC = "psa/RemoteServices/events/MPHRTServices/"
 MQTT_TOKEN_TTL = 890
 # minimum delay between two remote token refresh attempts: the broker closes the socket without
@@ -147,6 +154,8 @@ class RemoteClient:
         self.queue_wakeups = {}
         # the last wakeup request sent, by vin: its correlation_id tells its answer from another wakeup's
         self.last_wakeup = {}
+        # the wakeup sent before it, by vin, whose answer counts instead when the server calls the last a duplicate
+        self.previous_wakeup = {}
         # (time, answered) of the last answer to a wakeup by vin: answered is False when the car didn't answer it
         self.wake_replies = {}
         # (time of the car's event, switched on) from its latest event, and time.time() it last refused a
@@ -275,6 +284,8 @@ class RemoteClient:
             logger.exception("on_mqtt_message:")
 
     def _on_wakeup_reply(self, data):
+        if self._duplicate_wakeup(data):
+            return
         answered = data["return_code"] == "0" or refused_car_on(data)
         # any answer means the car is awake, but only the last wakeup's error means it didn't wake
         if not answered and not self._answers_last_wakeup(data):
@@ -514,6 +525,7 @@ class RemoteClient:
         logger.info("ask wakeup to %s", vin)
         msg = self.mqtt_request(vin, {"action": "state"}, "/VehCharge/state")
         logger.info(msg)
+        self.previous_wakeup[vin] = self.last_wakeup.get(vin)
         self.last_wakeup[vin] = msg
         return self.publish(msg)
 
@@ -530,6 +542,19 @@ class RemoteClient:
         sent or while it waited for the car to wake. An answer without a correlation_id counts."""
         correlation_id = data.get("correlation_id")
         return not correlation_id or correlation_id in self.precond_ids.get(data["vin"], set())
+
+    def _duplicate_wakeup(self, data):
+        """True for the server's duplicate answer (see DUPLICATE_REASON): the requests keep waiting, for the earlier
+        wakeup's answer when it's known which one that is. Any wakeup's success wakes them anyway."""
+        if data.get("return_code") != DUPLICATE_RETURN_CODE or data.get("reason") != DUPLICATE_REASON:
+            return False
+        vin = data["vin"]
+        earlier = self.previous_wakeup.get(vin)
+        if self._answers_last_wakeup(data) and earlier is not None:
+            self.last_wakeup[vin] = earlier
+            self.previous_wakeup[vin] = None
+        logger.info("a wakeup is already on its way, waiting for its answer")
+        return True
 
     def _answers_last_wakeup(self, data):
         """False for an answer to another wakeup than the last one sent: the server answers one sent while another is
